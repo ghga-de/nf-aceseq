@@ -151,6 +151,19 @@ if( any( segments$end == Inf, na.rm=TRUE ) ){
 	segments$end[ sel ] <-  chrLength$V2[  sapply(sel, function(i) which( chrLength$V1  == segments$chromosome[i] ) )]
 }
 
+# chrLengthFile can hold ACGT-only lengths (e.g. *.chrLenOnlyACGT*), which are shorter than the
+# chromosome for chromosomes with large N blocks (13, 14, 15, 21, 22). A last segment without data
+# that starts after this length (e.g. at an SV breakpoint near the chromosome end) would get end < start.
+# Such segments are set to 1 bp (end = start), so the breakpoint and its SV annotation are kept.
+inverted <- which( !is.na(segments$start) & !is.na(segments$end) & segments$end < segments$start )
+if( length(inverted) > 0 ){
+	for( i in inverted ){
+		warning( paste0( "Segment ", segments$chromosome[i], ":", segments$start[i], "-", segments$end[i],
+			" ends before it starts (chromosome length in ", chrLengthFile, " is shorter than the segment start); setting end = start" ) )
+	}
+	segments$end[ inverted ] <- segments$start[ inverted ]
+}
+
 segments$start	<- as.integer(ceiling(segments$start))
 segments$end	<- as.integer(floor(segments$end))
 
