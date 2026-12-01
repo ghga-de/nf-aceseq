@@ -17,12 +17,12 @@ nextflow_pipeline {
     // Groovy passes the named arguments as the first (Map) parameter.
     def tumor = { Map extra, String base ->
         [sample: 'test', sex: 'female',
-         tumor: "${base}/testdata/SEQC2_LL1_T_small.bam".toString(),
-         tumor_index: "${base}/testdata/SEQC2_LL1_T_small.bam.bai".toString()] + extra
+         tumor: "${base}/tests/testdata/SEQC2_LL1_T_small.bam".toString(),
+         tumor_index: "${base}/tests/testdata/SEQC2_LL1_T_small.bam.bai".toString()] + extra
     }
     def paired = { Map extra, String base ->
-        tumor([control: "${base}/testdata/SEQC2_LL1_C_small.bam".toString(),
-               control_index: "${base}/testdata/SEQC2_LL1_C_small.bam.bai".toString()] + extra, base)
+        tumor([control: "${base}/tests/testdata/SEQC2_LL1_C_small.bam".toString(),
+               control_index: "${base}/tests/testdata/SEQC2_LL1_C_small.bam.bai".toString()] + extra, base)
     }
 
     // ---------- valid input ----------
@@ -103,7 +103,7 @@ nextflow_pipeline {
 
     test("missing alignment file fails") {
         options "-preview"
-        when { params { input = sheet(outputDir, 'missing_file', [paired(baseDir, tumor: "${baseDir}/testdata/does_not_exist.bam".toString())]); outdir = "$outputDir" } }
+        when { params { input = sheet(outputDir, 'missing_file', [paired(baseDir, tumor: "${baseDir}/tests/testdata/does_not_exist.bam".toString())]); outdir = "$outputDir" } }
         then {
             assert workflow.failed
             assert (workflow.stdout + workflow.stderr).any { it.contains('does not exist') }
