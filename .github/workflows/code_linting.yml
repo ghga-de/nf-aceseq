@@ -44,4 +44,7 @@ jobs:
         run: npm install -g editorconfig-checker
 
       - name: Run ECLint check
+        # the npm wrapper downloads the binary via the GitHub API: authenticate to avoid the anonymous rate limit
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: editorconfig-checker -exclude README.md $(git ls-files | grep -v test)
