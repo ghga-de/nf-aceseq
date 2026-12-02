@@ -25,10 +25,12 @@ Coordinates
   writes it, not the padding base before it), END = end, SVLEN = +/-(end - start + 1) for DEL/DUP.
   REF is the reference base at POS (from an indexed FASTA if given, otherwise 'N').
 Assemblies
-  ACEseq writes chromosomes as 1..22, X, Y (also for hg38). Contig names are taken from the genome
-  file: if it uses the other naming style ('1' vs 'chr1', '23' vs 'X'), the name from the genome file
-  is written. A chromosome missing from the genome file is added to the header (named and sized as in the
-  FASTA index if it is there) and reported on stderr.
+  ACEseq writes chromosomes as 1..22, X, Y (also for hg38). Contig names and order are taken from the
+  genome file; if it uses the other naming style ('1' vs 'chr1', '23' vs 'X'), the name from the
+  genome file is written. Contig lengths come from the FASTA index if given, since chrom_sizes may hold
+  shorter (ACGT-only) lengths and tools such as truvari drop a record ending at the contig's end.
+  A chromosome missing from the genome file is added to the header (named and sized as in the FASTA
+  index if it is there) and reported on stderr.
 Every column of the input is kept: each row's values are written to INFO under the column name
 (e.g. TCN, CNA.type, genotype, dhEst), percent-encoded as in VCF 4.3 where needed
 (%3B ;  %3D =  %2C ,  %25 %  %20 space ...); 'NA', '.' or empty become '.'.
@@ -177,8 +179,10 @@ def main():
     args = ap.parse_args()
 
     contigs = read_contigs(args.genome)
-    rank = dict((name, i) for i, (name, _) in enumerate(contigs))
     fasta = Fasta(args.fasta, args.fai or args.fasta + ".fai") if args.fasta else None
+    if fasta:                                          # header lengths from the reference (chrom_sizes may be shorter)
+        contigs = [(name, fasta.index[name][0] if name in fasta.index else length) for name, length in contigs]
+    rank = dict((name, i) for i, (name, _) in enumerate(contigs))
 
     records, meta, header, keys, n_rows, n_short, added = [], [], None, [], 0, 0, []
 

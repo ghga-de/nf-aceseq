@@ -10,7 +10,7 @@ Initial release of nf-core/aceseq, created with the [nf-core](https://nf-co.re/)
 ### `Added`
 
 - nf-prov plugin: BioCompute Object provenance report in `pipeline_info/` [#31](https://github.com/ghga-de/nf-aceseq/issues/31)
-- Standard VCF output (`standard_vcf = true`, default): each `*_most_important_info*.txt` result table is also written as VCF 4.3 (`*_most_important_info*.vcf.gz` with tabix index) to `results/` by `bin/aceseq2vcf.py` (after nf-sophia's `sophia2vcf.py`): one record per segment, DEL/HomoDel as `<DEL>`, DUP/AMP as `<DUP>`, copy number neutral segments with ALT `.`, LOH as INFO flag, rounded TCN in `FORMAT/CN`, purity/ploidy in the header and every table column in INFO; nf-test module test `tests/modules/local/aceseq_to_vcf.nf.test`
+- Standard VCF output (`standard_vcf = true`, default): each `*_most_important_info*.txt` result table is also written as VCF 4.3 (`*_most_important_info*.vcf.gz` with tabix index) to `results/` by `bin/aceseq2vcf.py` (after nf-sophia's `sophia2vcf.py`): one record per segment, DEL/HomoDel as `<DEL>`, DUP/AMP as `<DUP>`, copy number neutral segments with ALT `.`, LOH as INFO flag, rounded TCN in `FORMAT/CN`, purity/ploidy in the header, contig lengths from the FASTA index and every table column in INFO (works with `truvari bench --sizemax -1 --pctseq 0`); nf-test module test `tests/modules/local/aceseq_to_vcf.nf.test`
 
 ### `Fixed`
 

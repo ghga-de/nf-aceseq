@@ -6,7 +6,8 @@ nextflow_process {
     tag "aceseq2vcf"
 
     // Table with bare chromosome names (1, X, Y, 22) as ACEseq writes them, reference with hg38 names
-    // (chr1, chrX, chrY, chr22); chr22 is in the FASTA but not in the sizes file.
+    // (chr1, chrX, chrY, chr22); chr22 is in the FASTA but not in the sizes file. The sizes file holds
+    // shorter lengths (like ACGT-only chrom_sizes): the header must have the FASTA index lengths.
     test("result table -> VCF: one record per segment, CNA types, contigs, REF bases") {
         when {
             process {

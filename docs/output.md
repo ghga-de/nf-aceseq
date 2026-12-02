@@ -99,6 +99,8 @@ The pipeline is built using [Nextflow](https://www.nextflow.io/) and processes d
 - Every column of the table is kept in INFO under its name (`end` as `ACESEQ_end`, since `END` is reserved), values percent-encoded as in VCF 4.3 (`DEL;LOH` as `DEL%3BLOH`).
 - Purity and ploidy of the solution are in the header (`##ACESEQ_tcc`, `##ACESEQ_ploidy`, `##ACESEQ_roundPloidy`, `##ACESEQ_quality`, `##ACESEQ_assumed_sex`, ...).
 - Contig names are those of the reference (`chr1` for hg38, `1` for hg37), even though ACEseq writes `1..22, X, Y`.
+- Contig lengths in the header are those of the reference FASTA index (not the possibly shorter `chrom_sizes`).
+- Comparing with [truvari](https://github.com/ACEnglish/truvari): copy number segments are much larger than truvari's default `--sizemax 50000`, so use e.g. `truvari bench --sizemax -1 --pctseq 0 --pctovl 0.5`; records with ALT `.` (neutral, `SUB`, `NOCALL`) are skipped by truvari as reference calls.
 
 </details>
 
