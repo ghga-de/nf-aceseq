@@ -1,0 +1,115 @@
+From 34ea18e39c2b86352bbd52f3be14864998eeb0cc Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 2 Dec 2026 09:40:51 +0000
+Subject: [PATCH 2/2] aceseq2vcf: contig lengths from the FASTA index; document
+ truvari use
+
+The VCF header took the contig lengths from chrom_sizes, which can hold
+shorter (ACGT-only) lengths than the reference. truvari bench drops a
+record that ends at or after the header length of its contig, so the
+last segment of a chromosome could silently disappear from a benchmark.
+Lengths now come from the FASTA index (chrom_sizes still defines contig
+names and order); the test fixture's sizes file is shorter than the
+FASTA to cover this.
+
+docs/output.md: how to run truvari on the CNV VCFs (segments exceed the
+default --sizemax 50000; --pctseq 0 for symbolic alleles; ALT '.'
+records are skipped as reference calls).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01CEDvLTWNWFU6eKq1qkFMLV
+---
+ CHANGELOG.md                              |  2 +-
+ bin/aceseq2vcf.py                         | 14 +++++++++-----
+ docs/output.md                            |  2 ++
+ tests/modules/local/aceseq_to_vcf.nf.test |  3 ++-
+ tests/testdata/aceseq2vcf/genome.sizes    |  6 +++---
+ 5 files changed, 17 insertions(+), 10 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 2693284..20f4953 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -10,7 +10,7 @@ Initial release of nf-core/aceseq, created with the [nf-core](https://nf-co.re/)
+ ### `Added`
+ 
+ - nf-prov plugin: BioCompute Object provenance report in `pipeline_info/` [#31](https://github.com/ghga-de/nf-aceseq/issues/31)
+-- Standard VCF output (`standard_vcf = true`, default): each `*_most_important_info*.txt` result table is also written as VCF 4.3 (`*_most_important_info*.vcf.gz` with tabix index) to `results/` by `bin/aceseq2vcf.py` (after nf-sophia's `sophia2vcf.py`): one record per segment, DEL/HomoDel as `<DEL>`, DUP/AMP as `<DUP>`, copy number neutral segments with ALT `.`, LOH as INFO flag, rounded TCN in `FORMAT/CN`, purity/ploidy in the header and every table column in INFO; nf-test module test `tests/modules/local/aceseq_to_vcf.nf.test`
++- Standard VCF output (`standard_vcf = true`, default): each `*_most_important_info*.txt` result table is also written as VCF 4.3 (`*_most_important_info*.vcf.gz` with tabix index) to `results/` by `bin/aceseq2vcf.py` (after nf-sophia's `sophia2vcf.py`): one record per segment, DEL/HomoDel as `<DEL>`, DUP/AMP as `<DUP>`, copy number neutral segments with ALT `.`, LOH as INFO flag, rounded TCN in `FORMAT/CN`, purity/ploidy in the header, contig lengths from the FASTA index and every table column in INFO (works with `truvari bench --sizemax -1 --pctseq 0`); nf-test module test `tests/modules/local/aceseq_to_vcf.nf.test`
+ 
+ ### `Fixed`
+ 
+diff --git a/bin/aceseq2vcf.py b/bin/aceseq2vcf.py
+index 36ef95e..643d959 100755
+--- a/bin/aceseq2vcf.py
++++ b/bin/aceseq2vcf.py
+@@ -25,10 +25,12 @@ Coordinates
+   writes it, not the padding base before it), END = end, SVLEN = +/-(end - start + 1) for DEL/DUP.
+   REF is the reference base at POS (from an indexed FASTA if given, otherwise 'N').
+ Assemblies
+-  ACEseq writes chromosomes as 1..22, X, Y (also for hg38). Contig names are taken from the genome
+-  file: if it uses the other naming style ('1' vs 'chr1', '23' vs 'X'), the name from the genome file
+-  is written. A chromosome missing from the genome file is added to the header (named and sized as in the
+-  FASTA index if it is there) and reported on stderr.
++  ACEseq writes chromosomes as 1..22, X, Y (also for hg38). Contig names and order are taken from the
++  genome file; if it uses the other naming style ('1' vs 'chr1', '23' vs 'X'), the name from the
++  genome file is written. Contig lengths come from the FASTA index if given, since chrom_sizes may hold
++  shorter (ACGT-only) lengths and tools such as truvari drop a record ending at the contig's end.
++  A chromosome missing from the genome file is added to the header (named and sized as in the FASTA
++  index if it is there) and reported on stderr.
+ Every column of the input is kept: each row's values are written to INFO under the column name
+ (e.g. TCN, CNA.type, genotype, dhEst), percent-encoded as in VCF 4.3 where needed
+ (%3B ;  %3D =  %2C ,  %25 %  %20 space ...); 'NA', '.' or empty become '.'.
+@@ -177,8 +179,10 @@ def main():
+     args = ap.parse_args()
+ 
+     contigs = read_contigs(args.genome)
+-    rank = dict((name, i) for i, (name, _) in enumerate(contigs))
+     fasta = Fasta(args.fasta, args.fai or args.fasta + ".fai") if args.fasta else None
++    if fasta:                                          # header lengths from the reference (chrom_sizes may be shorter)
++        contigs = [(name, fasta.index[name][0] if name in fasta.index else length) for name, length in contigs]
++    rank = dict((name, i) for i, (name, _) in enumerate(contigs))
+ 
+     records, meta, header, keys, n_rows, n_short, added = [], [], None, [], 0, 0, []
+ 
+diff --git a/docs/output.md b/docs/output.md
+index 0bd832d..fefb22c 100644
+--- a/docs/output.md
++++ b/docs/output.md
+@@ -99,6 +99,8 @@ The pipeline is built using [Nextflow](https://www.nextflow.io/) and processes d
+ - Every column of the table is kept in INFO under its name (`end` as `ACESEQ_end`, since `END` is reserved), values percent-encoded as in VCF 4.3 (`DEL;LOH` as `DEL%3BLOH`).
+ - Purity and ploidy of the solution are in the header (`##ACESEQ_tcc`, `##ACESEQ_ploidy`, `##ACESEQ_roundPloidy`, `##ACESEQ_quality`, `##ACESEQ_assumed_sex`, ...).
+ - Contig names are those of the reference (`chr1` for hg38, `1` for hg37), even though ACEseq writes `1..22, X, Y`.
++- Contig lengths in the header are those of the reference FASTA index (not the possibly shorter `chrom_sizes`).
++- Comparing with [truvari](https://github.com/ACEnglish/truvari): copy number segments are much larger than truvari's default `--sizemax 50000`, so use e.g. `truvari bench --sizemax -1 --pctseq 0 --pctovl 0.5`; records with ALT `.` (neutral, `SUB`, `NOCALL`) are skipped by truvari as reference calls.
+ 
+ </details>
+ 
+diff --git a/tests/modules/local/aceseq_to_vcf.nf.test b/tests/modules/local/aceseq_to_vcf.nf.test
+index b03a211..af04f63 100644
+--- a/tests/modules/local/aceseq_to_vcf.nf.test
++++ b/tests/modules/local/aceseq_to_vcf.nf.test
+@@ -6,7 +6,8 @@ nextflow_process {
+     tag "aceseq2vcf"
+ 
+     // Table with bare chromosome names (1, X, Y, 22) as ACEseq writes them, reference with hg38 names
+-    // (chr1, chrX, chrY, chr22); chr22 is in the FASTA but not in the sizes file.
++    // (chr1, chrX, chrY, chr22); chr22 is in the FASTA but not in the sizes file. The sizes file holds
++    // shorter lengths (like ACGT-only chrom_sizes): the header must have the FASTA index lengths.
+     test("result table -> VCF: one record per segment, CNA types, contigs, REF bases") {
+         when {
+             process {
+diff --git a/tests/testdata/aceseq2vcf/genome.sizes b/tests/testdata/aceseq2vcf/genome.sizes
+index ed7cb83..f64b7f9 100644
+--- a/tests/testdata/aceseq2vcf/genome.sizes
++++ b/tests/testdata/aceseq2vcf/genome.sizes
+@@ -1,3 +1,3 @@
+-chr1	700
+-chrX	300
+-chrY	200
++chr1	650
++chrX	250
++chrY	150
+-- 
+2.43.0
+
