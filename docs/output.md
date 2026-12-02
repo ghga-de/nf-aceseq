@@ -84,14 +84,14 @@ The pipeline is built using [Nextflow](https://www.nextflow.io/) and processes d
 
 `bin/aceseq2vcf.py` writes one VCF per result table, with one record per copy number segment (every row of the table is kept):
 
-| ACEseq `CNA.type` | ALT | `INFO/SVTYPE` | `GT` | FILTER |
-| --- | --- | --- | --- | --- |
-| `HomoDel` | `<DEL>` | `DEL` | `1/1` | `PASS` |
-| `DEL` | `<DEL>` | `DEL` | `0/1` | `PASS` |
-| `DUP` or `AMP` | `<DUP>` | `DUP` | `0/1` | `PASS` |
-| `TCNneutral` | `.` | - | `0/0` | `PASS` |
-| none, TCN known | `.` | - | `./.` | `SUB` (TCN between copy number states) |
-| none, TCN `NA` | `.` | - | `./.` | `NOCALL` |
+| ACEseq `CNA.type` | ALT     | `INFO/SVTYPE` | `GT`  | FILTER                                 |
+| ----------------- | ------- | ------------- | ----- | -------------------------------------- |
+| `HomoDel`         | `<DEL>` | `DEL`         | `1/1` | `PASS`                                 |
+| `DEL`             | `<DEL>` | `DEL`         | `0/1` | `PASS`                                 |
+| `DUP` or `AMP`    | `<DUP>` | `DUP`         | `0/1` | `PASS`                                 |
+| `TCNneutral`      | `.`     | -             | `0/0` | `PASS`                                 |
+| none, TCN known   | `.`     | -             | `./.` | `SUB` (TCN between copy number states) |
+| none, TCN `NA`    | `.`     | -             | `./.` | `NOCALL`                               |
 
 - `POS` is the first base of the segment, `INFO/END` its last base, `INFO/SVLEN` its length (negative for deletions); `REF` is the reference base at `POS`. A segment with end < start (from ACEseq's rounding) is written as 1 bp with a warning in the task log.
 - `INFO/LOH` is set if `CNA.type` contains `LOH` (e.g. `DEL;LOH`, copy-neutral `TCNneutral;LOH`).
