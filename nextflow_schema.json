@@ -92,6 +92,13 @@
           "default": false,
           "fa_icon": "fas fa-post_processes",
           "description": "Skip MultiQC"
+        },
+        "standard_vcf": {
+          "type": "boolean",
+          "default": true,
+          "fa_icon": "fas fa-post_processes",
+          "description": "Write the result tables (*_most_important_info*.txt) also as standard VCF 4.3 (*.vcf.gz with tabix index) to results/",
+          "help_text": "One VCF per purity/ploidy solution, one record per copy number segment: DEL/HomoDel as <DEL>, DUP/AMP as <DUP>, copy number neutral segments with ALT '.', LOH as INFO flag, the rounded total copy number in FORMAT/CN and every column of the table in INFO."
         }
       }
     },

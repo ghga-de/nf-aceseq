@@ -78,6 +78,27 @@ The pipeline is built using [Nextflow](https://www.nextflow.io/) and processes d
   - copy number plots and parameter files for each purity/ploidy solution
 - `metaid/results/`
   - `*_most_important_info*.txt`: final purity, ploidy, sex and copy number segments for each solution (main result files)
+  - `*_most_important_info*.vcf.gz`, `*.vcf.gz.tbi`: the same segments as standard VCF 4.3 (only with `standard_vcf = true`, the default), see [Standard VCF](#standard-vcf)
+
+#### Standard VCF
+
+`bin/aceseq2vcf.py` writes one VCF per result table, with one record per copy number segment (every row of the table is kept):
+
+| ACEseq `CNA.type` | ALT | `INFO/SVTYPE` | `GT` | FILTER |
+| --- | --- | --- | --- | --- |
+| `HomoDel` | `<DEL>` | `DEL` | `1/1` | `PASS` |
+| `DEL` | `<DEL>` | `DEL` | `0/1` | `PASS` |
+| `DUP` or `AMP` | `<DUP>` | `DUP` | `0/1` | `PASS` |
+| `TCNneutral` | `.` | - | `0/0` | `PASS` |
+| none, TCN known | `.` | - | `./.` | `SUB` (TCN between copy number states) |
+| none, TCN `NA` | `.` | - | `./.` | `NOCALL` |
+
+- `POS` is the first base of the segment, `INFO/END` its last base, `INFO/SVLEN` its length (negative for deletions); `REF` is the reference base at `POS`. A segment with end < start (from ACEseq's rounding) is written as 1 bp with a warning in the task log.
+- `INFO/LOH` is set if `CNA.type` contains `LOH` (e.g. `DEL;LOH`, copy-neutral `TCNneutral;LOH`).
+- `FORMAT/CN` is the total copy number (`TCN`) rounded to an integer; the sample column is named after the sample (`meta.id`).
+- Every column of the table is kept in INFO under its name (`end` as `ACESEQ_end`, since `END` is reserved), values percent-encoded as in VCF 4.3 (`DEL;LOH` as `DEL%3BLOH`).
+- Purity and ploidy of the solution are in the header (`##ACESEQ_tcc`, `##ACESEQ_ploidy`, `##ACESEQ_roundPloidy`, `##ACESEQ_quality`, `##ACESEQ_assumed_sex`, ...).
+- Contig names are those of the reference (`chr1` for hg38, `1` for hg37), even though ACEseq writes `1..22, X, Y`.
 
 </details>
 
