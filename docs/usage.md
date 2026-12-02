@@ -12,6 +12,7 @@ Main swiches:
 - --estimatesex : If true, sex estimation will be performed. If sex is not defined in samplesheet,estimatesex automaticaly be performed. For no control samples, sex cannot be estimated. Default: true
 - --createbafplots : If true, BAF plots will be created. Default: true
 - --skip_multiqc : If true, skips MultiQC.
+- --standard_vcf : If true, the result tables (`*_most_important_info*.txt`) are also written as standard VCF 4.3 (`*.vcf.gz` with tabix index) to `results/`. Default: true
 
 Reference Files:
 
@@ -225,3 +226,13 @@ We recommend adding the following line to your environment to limit this (typica
 ```bash
 NXF_OPTS='-Xms1g -Xmx4g'
 ```
+
+## Running the validation tests
+
+The samplesheet and parameter validation is covered by [nf-test](https://www.nf-test.com/) tests in `tests/validation.nf.test`. They run the pipeline with `-preview` against small placeholder references in `testdata/placeholders/`, so no containers or test data downloads are needed:
+
+```bash
+nf-test test --tag validation
+```
+
+The same tests run on GitHub Actions for every pull request (`.github/workflows/nf-test.yml`).

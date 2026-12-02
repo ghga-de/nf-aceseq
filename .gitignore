@@ -10,7 +10,7 @@
 .nextflow*
 __pycache__
 output/*
-results/*
+results*/*
 result/*
 results2/*
 results37/*
@@ -19,3 +19,4 @@ work/*
 .github/CODEOWNERS-tmp
 bin/vcfparser.pyc
 singularity/*
+node_modules/

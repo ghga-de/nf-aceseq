@@ -81,6 +81,7 @@ include { PHASING_Y                   } from '../subworkflows/local/phasing_y'
 include { MULTIQC                     } from '../modules/nf-core/multiqc/main'
 include { CUSTOM_DUMPSOFTWAREVERSIONS } from '../modules/nf-core/custom/dumpsoftwareversions/main'
 include { GETCHROMSIZES               } from '../modules/local/getchromsizes.nf'
+include { ACESEQ_TO_VCF               } from '../modules/local/aceseq_to_vcf.nf'
 include { PREPARE_BEAGLE_REF as PREPARE_BEAGLE_REF_1  } from '../modules/local/prepare_beagle_ref.nf'
 include { PREPARE_BEAGLE_REF as PREPARE_BEAGLE_REF_2  } from '../modules/local/prepare_beagle_ref.nf'
 
@@ -252,9 +253,20 @@ workflow ACESEQ {
             blacklist,
             SNV_CALLING.out.ch_sex,
             centromers,
-            cytobands,
-            chrprefix
+            cytobands
         )
+
+        if (params.standard_vcf){
+            //
+            // MODULE: ACESEQ_TO_VCF, the result tables as standard VCF 4.3
+            //
+            ACESEQ_TO_VCF(
+                PURITY_EVALUATION.out.results,
+                ref,
+                chrlength.collect()
+            )
+            ch_versions = ch_versions.mix(ACESEQ_TO_VCF.out.versions)
+        }
     }
     else{
         println "Only quality check is performed since runQualityCheckOnly is set to ${params.runQualityCheckOnly}"

@@ -1,0 +1,87 @@
+nextflow_process {
+
+    name "ACESEQ_TO_VCF: ACEseq result table to standard VCF"
+    script "../../../modules/local/aceseq_to_vcf.nf"
+    process "ACESEQ_TO_VCF"
+    tag "aceseq2vcf"
+
+    // Table with bare chromosome names (1, X, Y, 22) as ACEseq writes them, reference with hg38 names
+    // (chr1, chrX, chrY, chr22); chr22 is in the FASTA but not in the sizes file. The sizes file holds
+    // shorter lengths (like ACGT-only chrom_sizes): the header must have the FASTA index lengths.
+    test("result table -> VCF: one record per segment, CNA types, contigs, REF bases") {
+        when {
+            process {
+                """
+                def d = "${baseDir}/tests/testdata/aceseq2vcf"
+                input[0] = [ [id: 'test'], [ file("\${d}/test_most_important_info2.13_0.72.txt", checkIfExists: true) ] ]
+                input[1] = [ file("\${d}/genome.fa", checkIfExists: true), file("\${d}/genome.fa.fai", checkIfExists: true) ]
+                input[2] = file("\${d}/genome.sizes", checkIfExists: true)
+                """
+            }
+        }
+        then {
+            assert process.success
+            with(process.out.vcf.get(0)) {
+                assert get(0).id == 'test'
+                assert file(get(1)).name == 'test_most_important_info2.13_0.72.vcf.gz'
+                assert file(get(2)).name == 'test_most_important_info2.13_0.72.vcf.gz.tbi'
+
+                def lines   = path(get(1)).linesGzip
+                def header  = lines.findAll { it.startsWith('##') }
+                def records = lines.findAll { !it.startsWith('#') }.collect { it.split('\t') }
+
+                assert lines[0] == '##fileformat=VCFv4.3'
+                assert header.contains('##ACESEQ_tcc=0.72')
+                assert header.contains('##ACESEQ_ploidy=2.13')
+                assert header.contains('##ACESEQ_assumed_sex=male')
+                assert header.findAll { it.startsWith('##contig') } == [
+                    '##contig=<ID=chr1,length=700>', '##contig=<ID=chrX,length=300>',
+                    '##contig=<ID=chrY,length=200>', '##contig=<ID=chr22,length=100>' ]
+
+                // every input row is one record, sorted by contig order
+                assert records.size() == 11
+                assert records.collect { it[0] }.unique() == ['chr1', 'chrX', 'chrY', 'chr22']
+                // CHROM POS REF ALT FILTER GT:CN
+                assert records.collect { [it[0], it[1], it[3], it[4], it[6], it[9]] } == [
+                    ['chr1',  '1',   'G', '.',     'PASS',   '0/0:2'],   // TCNneutral
+                    ['chr1',  '101', 'C', '<DEL>', 'PASS',   '0/1:1'],   // DEL;LOH
+                    ['chr1',  '201', 'G', '<DUP>', 'PASS',   '0/1:4'],   // DUP
+                    ['chr1',  '301', 'A', '<DUP>', 'PASS',   '0/1:9'],   // DUP;AMP
+                    ['chr1',  '401', 'T', '<DEL>', 'PASS',   '1/1:0'],   // HomoDel
+                    ['chr1',  '451', 'A', '.',     'SUB',    './.:2'],   // no CNA.type, TCN 2.5
+                    ['chr1',  '501', 'A', '.',     'NOCALL', './.:.'],   // TCN NA
+                    ['chr1',  '601', 'T', '.',     'PASS',   '0/0:2'],   // TCNneutral;LOH
+                    ['chrX',  '1',   'C', '.',     'PASS',   '0/0:1'],
+                    ['chrY',  '1',   'A', '<DEL>', 'PASS',   '0/1:0'],
+                    ['chr22', '1',   'A', '.',     'PASS',   '0/0:2'] ]
+
+                def info = records[1][7].split(';')
+                assert info.take(4) == ['SVTYPE=DEL', 'SVLEN=-100', 'END=200', 'LOH']
+                assert info.contains('CNA.type=DEL%3BLOH')      // ';' percent-encoded
+                assert info.contains('ACESEQ_end=200')          // column 'end' renamed, END is reserved
+                assert records[7][7].split(';').contains('LOH')
+            }
+        }
+    }
+
+    test("two solutions -> two VCFs") {
+        when {
+            process {
+                """
+                def d = "${baseDir}/tests/testdata/aceseq2vcf"
+                def t = file("\${d}/test_most_important_info2.13_0.72.txt", checkIfExists: true)
+                def t2 = file("\${workDir}/test_most_important_info2.13_0.72.roundPloidy3.txt")
+                t2.text = t.text
+                input[0] = [ [id: 'test'], [ t, t2 ] ]
+                input[1] = [ file("\${d}/genome.fa", checkIfExists: true), file("\${d}/genome.fa.fai", checkIfExists: true) ]
+                input[2] = file("\${d}/genome.sizes", checkIfExists: true)
+                """
+            }
+        }
+        then {
+            assert process.success
+            assert process.out.vcf.get(0).get(1).collect { file(it).name }.sort() == [
+                'test_most_important_info2.13_0.72.roundPloidy3.vcf.gz', 'test_most_important_info2.13_0.72.vcf.gz' ]
+        }
+    }
+}

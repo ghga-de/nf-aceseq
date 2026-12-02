@@ -66,6 +66,11 @@ workflow PURITY_EVALUATION {
         chrlength
     )
     hrd_files = GENERATE_PLOTS.out.hrd_estimate_files
+
+    // final result tables, one per purity/ploidy solution
+    results   = GENERATE_PLOTS.out.hrd_estimate_files.map { meta, files ->
+        [ meta, [files].flatten().findAll { it.name.contains('_most_important_info') } ]
+    }
     versions  = versions.mix(GENERATE_PLOTS.out.versions)
 
     // Run getFinalPurityPloidy.py
@@ -77,5 +82,6 @@ workflow PURITY_EVALUATION {
     emit:
     json_report
     hrd_files
+    results     // channel: [val(meta), [*_most_important_info*.txt]]
     versions
 }

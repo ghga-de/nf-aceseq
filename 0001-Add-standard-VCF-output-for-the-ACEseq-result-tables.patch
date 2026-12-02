@@ -1,0 +1,729 @@
+From 1644ce2c0d663750dc44aefabd423b8095a15028 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 2 Dec 2026 09:18:51 +0000
+Subject: [PATCH] Add standard VCF output for the ACEseq result tables
+
+Each *_most_important_info*.txt result table (one per purity/ploidy
+solution) is also written as VCF 4.3 (*.vcf.gz + .tbi) to results/,
+controlled by the new parameter standard_vcf (default true).
+
+bin/aceseq2vcf.py follows nf-sophia's sophia2vcf.py (contig names from
+the genome file in either naming style, every table column kept in INFO
+with VCF 4.3 percent-encoding, row count checked):
+- one record per segment; DEL/HomoDel -> <DEL>, DUP/AMP -> <DUP>,
+  TCNneutral -> ALT '.'; no CNA.type -> FILTER SUB (TCN known) or NOCALL
+- INFO/LOH flag, INFO/END and SVLEN, FORMAT GT:CN (CN = rounded TCN)
+- purity/ploidy lines of the table written as ##ACESEQ_<key> headers
+- runs with Python 2.7 (as the other scripts in odcf_aceseqcalling:v5)
+  and Python 3
+
+New module ACESEQ_TO_VCF (converter + bgzip + tabix), PURITY_EVALUATION
+emits the result tables, nf-test module test with a small fixture
+(tests/modules/local/aceseq_to_vcf.nf.test, tag aceseq2vcf), docs.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01CEDvLTWNWFU6eKq1qkFMLV
+---
+ CHANGELOG.md                                  |   1 +
+ bin/aceseq2vcf.py                             | 291 ++++++++++++++++++
+ conf/modules.config                           |   7 +
+ docs/output.md                                |  21 ++
+ docs/usage.md                                 |   1 +
+ modules/local/aceseq_to_vcf.nf                |  47 +++
+ nextflow.config                               |   1 +
+ nextflow_schema.json                          |   7 +
+ subworkflows/local/purity_evaluation.nf       |   6 +
+ tests/modules/local/aceseq_to_vcf.nf.test     |  86 ++++++
+ tests/testdata/aceseq2vcf/genome.fa           |  27 ++
+ tests/testdata/aceseq2vcf/genome.fa.fai       |   4 +
+ tests/testdata/aceseq2vcf/genome.sizes        |   3 +
+ .../test_most_important_info2.13_0.72.txt     |  18 ++
+ workflows/aceseq.nf                           |  13 +
+ 15 files changed, 533 insertions(+)
+ create mode 100755 bin/aceseq2vcf.py
+ create mode 100644 modules/local/aceseq_to_vcf.nf
+ create mode 100644 tests/modules/local/aceseq_to_vcf.nf.test
+ create mode 100644 tests/testdata/aceseq2vcf/genome.fa
+ create mode 100644 tests/testdata/aceseq2vcf/genome.fa.fai
+ create mode 100644 tests/testdata/aceseq2vcf/genome.sizes
+ create mode 100644 tests/testdata/aceseq2vcf/test_most_important_info2.13_0.72.txt
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index a44e482..2693284 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -10,6 +10,7 @@ Initial release of nf-core/aceseq, created with the [nf-core](https://nf-co.re/)
+ ### `Added`
+ 
+ - nf-prov plugin: BioCompute Object provenance report in `pipeline_info/` [#31](https://github.com/ghga-de/nf-aceseq/issues/31)
++- Standard VCF output (`standard_vcf = true`, default): each `*_most_important_info*.txt` result table is also written as VCF 4.3 (`*_most_important_info*.vcf.gz` with tabix index) to `results/` by `bin/aceseq2vcf.py` (after nf-sophia's `sophia2vcf.py`): one record per segment, DEL/HomoDel as `<DEL>`, DUP/AMP as `<DUP>`, copy number neutral segments with ALT `.`, LOH as INFO flag, rounded TCN in `FORMAT/CN`, purity/ploidy in the header and every table column in INFO; nf-test module test `tests/modules/local/aceseq_to_vcf.nf.test`
+ 
+ ### `Fixed`
+ 
+diff --git a/bin/aceseq2vcf.py b/bin/aceseq2vcf.py
+new file mode 100755
+index 0000000..36ef95e
+--- /dev/null
++++ b/bin/aceseq2vcf.py
+@@ -0,0 +1,291 @@
++#!/usr/bin/env python2.7
++# -*- coding: utf-8 -*-
++"""
++Convert an ACEseq result table (<id>_most_important_info<ploidy>_<tcc>[.roundPloidy<n>].txt) to VCF 4.3.
++
++Written for nf-aceseq following nf-sophia's sophia2vcf.py (same contig handling, column -> INFO
++encoding and row check). Runs with Python 2.7 and 3; only the standard library is used.
++
++Input
++  '#key:value' lines before the table (tcc, ploidy, roundPloidy, fullPloidy, quality, assumed sex)
++  are written to the VCF header as ##ACESEQ_<key>=<value>. The table header starts with
++  '#chromosome'; columns used: chromosome, start, end, TCN, CNA.type (the others are kept in INFO).
++Representation (one record per segment, every input row is kept)
++  CNA.type contains          ALT     SVTYPE  GT    FILTER
++  HomoDel                    <DEL>   DEL     1/1   PASS
++  DEL                        <DEL>   DEL     0/1   PASS
++  DUP or AMP                 <DUP>   DUP     0/1   PASS
++  TCNneutral                 .       -       0/0   PASS
++  nothing, TCN known         .       -       ./.   SUB     (TCN between copy number states)
++  nothing, TCN NA            .       -       ./.   NOCALL  (no copy number estimate)
++  'LOH' in CNA.type sets the INFO flag LOH (e.g. DEL;LOH, copy-neutral TCNneutral;LOH).
++  FORMAT/CN is the rounded TCN ('.' if NA).
++Coordinates
++  ACEseq segments are 1-based and inclusive: POS = start (first base of the segment, as GATK gCNV
++  writes it, not the padding base before it), END = end, SVLEN = +/-(end - start + 1) for DEL/DUP.
++  REF is the reference base at POS (from an indexed FASTA if given, otherwise 'N').
++Assemblies
++  ACEseq writes chromosomes as 1..22, X, Y (also for hg38). Contig names are taken from the genome
++  file: if it uses the other naming style ('1' vs 'chr1', '23' vs 'X'), the name from the genome file
++  is written. A chromosome missing from the genome file is added to the header (named and sized as in the
++  FASTA index if it is there) and reported on stderr.
++Every column of the input is kept: each row's values are written to INFO under the column name
++(e.g. TCN, CNA.type, genotype, dhEst), percent-encoded as in VCF 4.3 where needed
++(%3B ;  %3D =  %2C ,  %25 %  %20 space ...); 'NA', '.' or empty become '.'.
++A segment with end < start (ACEseq rounds start up and end down) is written as 1 bp (END = POS)
++with a warning; its original values stay in INFO. A row with a column count different from the
++header, or without a numeric start/end, stops the script with its line number (a malformed table is not guessed at). The number of VCF records is
++checked against the number of input rows at the end.
++"""
++from __future__ import print_function, unicode_literals
++
++import argparse
++import io
++import math
++import re
++import sys
++
++REQUIRED = ["chromosome", "start", "end", "TCN", "CNA.type"]
++MISSING = ("", ".", "NA", "NaN", "nan")
++
++
++class Fasta(object):
++    """Minimal random access to an indexed (samtools faidx) FASTA, standard library only."""
++    def __init__(self, fasta, fai):
++        self.handle = open(fasta, "rb")
++        self.index = {}
++        with io.open(fai, encoding="utf-8") as f:
++            for line in f:
++                name, length, offset, line_bases, line_bytes = line.rstrip("\n").split("\t")[:5]
++                self.index[name] = (int(length), int(offset), int(line_bases), int(line_bytes))
++
++    def base(self, chrom, pos1):
++        """Base at 1-based position pos1, or 'N' if unknown."""
++        chrom = resolve(chrom, self.index)
++        if chrom is None:
++            return "N"
++        length, offset, line_bases, line_bytes = self.index[chrom]
++        if not 1 <= pos1 <= length:
++            return "N"
++        i = pos1 - 1
++        self.handle.seek(offset + (i // line_bases) * line_bytes + i % line_bases)
++        b = self.handle.read(1).decode("ascii", "replace").upper()
++        return b if b in "ACGTN" else "N"
++
++
++def read_contigs(genome_file):
++    contigs = []
++    with io.open(genome_file, encoding="utf-8") as f:
++        for line in f:
++            if line.strip():
++                name, length = line.rstrip("\n").split("\t")[:2]
++                contigs.append((name, int(length)))
++    return contigs
++
++
++def aliases(chrom):
++    """Names the same contig may have in the other naming style ('1'/'chr1', 'MT'/'chrM', '23'/'X', '24'/'Y')."""
++    bare = chrom[3:] if chrom.startswith("chr") else chrom
++    bare = {"23": "X", "24": "Y"}.get(bare, bare)
++    if bare in ("MT", "M"):
++        names = ["MT", "chrM", "chrMT", "M"]
++    else:
++        names = [bare, "chr" + bare]
++    return [chrom] + [n for n in names if n != chrom]
++
++
++def resolve(chrom, known):
++    """First name of chrom (as given, or in the other naming style) present in known, else None."""
++    for name in aliases(chrom):
++        if name in known:
++            return name
++    return None
++
++
++INFO_KEY = re.compile(r"^[A-Za-z_][0-9A-Za-z_.]*$")
++RESERVED = {"SVTYPE", "END", "SVLEN", "LOH"}
++
++
++def encode(value):
++    """VCF 4.3 percent-encoding of characters that are not allowed in an INFO value."""
++    if value in MISSING:
++        return "."
++    out = []
++    for ch in value:
++        if ch in "%;=," or not 32 < ord(ch) < 127:
++            out.extend("%{:02X}".format(b) for b in bytearray(ch.encode("utf-8")))
++        else:
++            out.append(ch)
++    return "".join(out)
++
++
++def info_keys(columns):
++    """INFO key for every input column: the column name, made valid and unique."""
++    keys, seen = [], set()
++    for col in columns:
++        key = re.sub(r"[^0-9A-Za-z_.]", "_", col)
++        if not INFO_KEY.match(key):
++            key = "_" + key
++        if key.upper() in RESERVED:
++            key = "ACESEQ_" + key
++        base, n = key, 2
++        while key in seen:
++            key, n = "{}_{}".format(base, n), n + 1
++        seen.add(key)
++        keys.append(key)
++    return keys
++
++
++def to_float(value):
++    try:
++        x = float(value)
++    except ValueError:
++        return None
++    return None if x != x else x                       # NaN -> None
++
++
++def round_half_even(x):
++    """Round to the nearest integer, ties to even (as R's round() and Python 3; Python 2 rounds ties up)."""
++    f = math.floor(x)
++    d = x - f
++    return int(f + 1 if d > 0.5 or (d == 0.5 and f % 2 == 1) else f)
++
++
++def classify(cna_type, tcn):
++    """(ALT, SVTYPE, GT, FILTER, LOH) of a segment from ACEseq's CNA.type and TCN."""
++    types = set() if cna_type in MISSING else set(cna_type.split(";"))
++    loh = "LOH" in types
++    if "HomoDel" in types:
++        return "<DEL>", "DEL", "1/1", "PASS", loh
++    if "DEL" in types:
++        return "<DEL>", "DEL", "0/1", "PASS", loh
++    if "DUP" in types or "AMP" in types:
++        return "<DUP>", "DUP", "0/1", "PASS", loh
++    if "TCNneutral" in types:
++        return ".", None, "0/0", "PASS", loh
++    return ".", None, "./.", "SUB" if tcn is not None else "NOCALL", loh
++
++
++def main():
++    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
++    ap.add_argument("-i", "--input", required=True, help="ACEseq *_most_important_info*.txt table")
++    ap.add_argument("-o", "--output", required=True, help="output VCF")
++    ap.add_argument("-g", "--genome", required=True, help="chromosome sizes (name<TAB>length); defines contig order")
++    ap.add_argument("-s", "--sample", required=True, help="sample name for the genotype column")
++    ap.add_argument("-f", "--fasta", help="reference FASTA for REF bases (needs FASTA.fai)")
++    ap.add_argument("--fai", help="FASTA index (default: FASTA.fai)")
++    args = ap.parse_args()
++
++    contigs = read_contigs(args.genome)
++    rank = dict((name, i) for i, (name, _) in enumerate(contigs))
++    fasta = Fasta(args.fasta, args.fai or args.fasta + ".fai") if args.fasta else None
++
++    records, meta, header, keys, n_rows, n_short, added = [], [], None, [], 0, 0, []
++
++    def contig(chrom):
++        name = resolve(chrom, rank)
++        if name is None:                               # keep it: add the contig to the header
++            fai_name = resolve(chrom, fasta.index) if fasta else None
++            name = fai_name or chrom                   # named as in the FASTA if it has the contig
++            rank[name] = len(contigs)
++            contigs.append((name, fasta.index[fai_name][0] if fai_name else None))
++            added.append(name)
++        return name
++
++    with io.open(args.input, encoding="utf-8") as f:
++        for line_no, line in enumerate(f, 1):
++            line = line.rstrip("\r\n")
++            if not line:
++                continue
++            if line.startswith("#"):
++                text = line.lstrip("#")
++                if text.startswith("chromosome\t"):
++                    header = text.split("\t")
++                    keys = info_keys(header)
++                    missing = [c for c in REQUIRED if c not in header]
++                    if missing:
++                        sys.exit("ERROR: input is missing columns: " + ", ".join(missing))
++                elif ":" in text and header is None:
++                    key, value = text.split(":", 1)
++                    meta.append((re.sub(r"[^0-9A-Za-z_]", "_", key.strip()), value.strip()))
++                continue
++            if header is None:
++                sys.exit("ERROR: no '#chromosome ...' header line before the first record")
++            fields = line.split("\t")
++            if len(fields) != len(header):
++                sys.exit("ERROR: line {} has {} columns, header has {}; the input table is malformed".format(
++                    line_no, len(fields), len(header)))
++            row = dict(zip(header, fields))
++            n_rows += 1
++
++            try:
++                start, end = int(row["start"]), int(row["end"])
++            except ValueError:
++                sys.exit("ERROR: line {}: start/end are not integers ({} / {})".format(line_no, row["start"], row["end"]))
++            if start < 1:
++                sys.exit("ERROR: line {}: invalid segment start {}:{}".format(line_no, row["chromosome"], start))
++            if end < start:                            # degenerate segment (ACEseq rounds start up, end down)
++                print("WARNING: line {}: segment {}:{}-{} ends before it starts, written as 1 bp (END={})".format(
++                    line_no, row["chromosome"], start, end, start), file=sys.stderr)
++                end = start
++                n_short += 1
++
++            c = contig(row["chromosome"])
++            tcn = to_float(row["TCN"])
++            alt, svtype, gt, filt, loh = classify(row["CNA.type"], tcn)
++            cn = str(round_half_even(tcn)) if tcn is not None else "."
++            ref = fasta.base(c, start) if fasta else "N"
++            seg_id = "ACESEQ_{}_{}".format(args.sample, n_rows)
++
++            info = []
++            if svtype:
++                svlen = end - start + 1
++                info += ["SVTYPE=" + svtype, "SVLEN={}".format(-svlen if svtype == "DEL" else svlen)]
++            info.append("END={}".format(end))
++            if loh:
++                info.append("LOH")
++            info += ["{}={}".format(k, encode(v)) for k, v in zip(keys, fields)]   # every input column
++            records.append((rank[c], start, [c, str(start), seg_id, ref, alt, ".", filt, ";".join(info), "GT:CN", gt + ":" + cn]))
++
++    if header is None:
++        sys.exit("ERROR: no '#chromosome ...' header line in the input")
++    records.sort(key=lambda r: (r[0], r[1], r[2][2]))
++
++    with io.open(args.output, "w", encoding="utf-8") as out:
++        out.write("##fileformat=VCFv4.3\n")
++        out.write("##source=nf-aceseq aceseq2vcf.py (input: {})\n".format(args.input.split("/")[-1]))
++        if args.fasta:
++            out.write("##reference=file://{}\n".format(args.fasta))
++        for key, value in meta:
++            out.write("##ACESEQ_{}={}\n".format(key, value))
++        for name, length in contigs:
++            out.write("##contig=<ID={},length={}>\n".format(name, length) if length is not None else "##contig=<ID={}>\n".format(name))
++        out.write('##ALT=<ID=DEL,Description="Deletion (ACEseq CNA.type DEL or HomoDel)">\n'
++                  '##ALT=<ID=DUP,Description="Duplication (ACEseq CNA.type DUP or AMP)">\n'
++                  '##FILTER=<ID=PASS,Description="All filters passed">\n'
++                  '##FILTER=<ID=SUB,Description="No CNA.type: total copy number between copy number states (subclonal or ambiguous)">\n'
++                  '##FILTER=<ID=NOCALL,Description="No CNA.type: no total copy number estimate (TCN is NA)">\n'
++                  '##INFO=<ID=SVTYPE,Number=1,Type=String,Description="Type of structural variant">\n'
++                  '##INFO=<ID=END,Number=1,Type=Integer,Description="End position of the segment">\n'
++                  '##INFO=<ID=SVLEN,Number=1,Type=Integer,Description="Length of the segment (negative for deletions)">\n'
++                  '##INFO=<ID=LOH,Number=0,Type=Flag,Description="Loss of heterozygosity (LOH in ACEseq CNA.type)">\n')
++        for col, key in zip(header, keys):
++            out.write('##INFO=<ID={},Number=1,Type=String,Description="ACEseq column {}">\n'.format(key, col))
++        out.write('##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype: 0/0 copy number neutral, 0/1 DEL or DUP, 1/1 homozygous deletion, ./. no CNA.type">\n'
++                  '##FORMAT=<ID=CN,Number=1,Type=Integer,Description="Total copy number (ACEseq TCN, rounded)">\n')
++        out.write("\t".join(["#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", args.sample]) + "\n")
++        for _, _, fields in records:
++            out.write("\t".join(fields) + "\n")
++
++    msg = "{}: {} rows -> {} VCF records".format(args.input.split("/")[-1], n_rows, len(records))
++    if n_short:
++        msg += "; {} segments with end < start written as 1 bp".format(n_short)
++    if added:
++        msg += "; contigs not in genome file, added to header: " + ",".join(added)
++    print(msg, file=sys.stderr)
++    if len(records) != n_rows:
++        sys.exit("ERROR: {} input rows but {} VCF records".format(n_rows, len(records)))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/conf/modules.config b/conf/modules.config
+index 8819526..990a97c 100644
+--- a/conf/modules.config
++++ b/conf/modules.config
+@@ -128,6 +128,13 @@ process {
+             ]
+         ]
+     }
++    withName: 'ACESEQ_TO_VCF' {
++        publishDir = [
++            path:  {"${params.outdir}/${meta.id}/results"},
++            pattern: "*.vcf.gz{,.tbi}",
++            mode: params.publish_dir_mode
++        ]
++    }
+     withName: 'PURITY_PLOIDY' {
+         ext.args   = "--path  ."
+         publishDir = [
+diff --git a/docs/output.md b/docs/output.md
+index 64a6795..0bd832d 100644
+--- a/docs/output.md
++++ b/docs/output.md
+@@ -78,6 +78,27 @@ The pipeline is built using [Nextflow](https://www.nextflow.io/) and processes d
+   - copy number plots and parameter files for each purity/ploidy solution
+ - `metaid/results/`
+   - `*_most_important_info*.txt`: final purity, ploidy, sex and copy number segments for each solution (main result files)
++  - `*_most_important_info*.vcf.gz`, `*.vcf.gz.tbi`: the same segments as standard VCF 4.3 (only with `standard_vcf = true`, the default), see [Standard VCF](#standard-vcf)
++
++#### Standard VCF
++
++`bin/aceseq2vcf.py` writes one VCF per result table, with one record per copy number segment (every row of the table is kept):
++
++| ACEseq `CNA.type` | ALT | `INFO/SVTYPE` | `GT` | FILTER |
++| --- | --- | --- | --- | --- |
++| `HomoDel` | `<DEL>` | `DEL` | `1/1` | `PASS` |
++| `DEL` | `<DEL>` | `DEL` | `0/1` | `PASS` |
++| `DUP` or `AMP` | `<DUP>` | `DUP` | `0/1` | `PASS` |
++| `TCNneutral` | `.` | - | `0/0` | `PASS` |
++| none, TCN known | `.` | - | `./.` | `SUB` (TCN between copy number states) |
++| none, TCN `NA` | `.` | - | `./.` | `NOCALL` |
++
++- `POS` is the first base of the segment, `INFO/END` its last base, `INFO/SVLEN` its length (negative for deletions); `REF` is the reference base at `POS`. A segment with end < start (from ACEseq's rounding) is written as 1 bp with a warning in the task log.
++- `INFO/LOH` is set if `CNA.type` contains `LOH` (e.g. `DEL;LOH`, copy-neutral `TCNneutral;LOH`).
++- `FORMAT/CN` is the total copy number (`TCN`) rounded to an integer; the sample column is named after the sample (`meta.id`).
++- Every column of the table is kept in INFO under its name (`end` as `ACESEQ_end`, since `END` is reserved), values percent-encoded as in VCF 4.3 (`DEL;LOH` as `DEL%3BLOH`).
++- Purity and ploidy of the solution are in the header (`##ACESEQ_tcc`, `##ACESEQ_ploidy`, `##ACESEQ_roundPloidy`, `##ACESEQ_quality`, `##ACESEQ_assumed_sex`, ...).
++- Contig names are those of the reference (`chr1` for hg38, `1` for hg37), even though ACEseq writes `1..22, X, Y`.
+ 
+ </details>
+ 
+diff --git a/docs/usage.md b/docs/usage.md
+index 1e235ee..062db2d 100644
+--- a/docs/usage.md
++++ b/docs/usage.md
+@@ -12,6 +12,7 @@ Main swiches:
+ - --estimatesex : If true, sex estimation will be performed. If sex is not defined in samplesheet,estimatesex automaticaly be performed. For no control samples, sex cannot be estimated. Default: true
+ - --createbafplots : If true, BAF plots will be created. Default: true
+ - --skip_multiqc : If true, skips MultiQC.
++- --standard_vcf : If true, the result tables (`*_most_important_info*.txt`) are also written as standard VCF 4.3 (`*.vcf.gz` with tabix index) to `results/`. Default: true
+ 
+ Reference Files:
+ 
+diff --git a/modules/local/aceseq_to_vcf.nf b/modules/local/aceseq_to_vcf.nf
+new file mode 100644
+index 0000000..7c0daf2
+--- /dev/null
++++ b/modules/local/aceseq_to_vcf.nf
+@@ -0,0 +1,47 @@
++process ACESEQ_TO_VCF {
++    tag "$meta.id"
++    label 'process_single'
++
++    conda     (params.enable_conda ? "" : null)
++    container "${ workflow.containerEngine == 'singularity' && !task.ext.singularity_pull_docker_container ?
++        'docker://kubran/odcf_aceseqcalling:v5':'kubran/odcf_aceseqcalling:v5' }"
++
++    input:
++    tuple val(meta), path(tables)   // *_most_important_info*.txt, one per purity/ploidy solution
++    tuple path(fasta), path(fai)
++    path(chrlength)
++
++    output:
++    tuple val(meta), path("*.vcf.gz"), path("*.vcf.gz.tbi"), emit: vcf
++    path  "versions.yml"                                    , emit: versions
++
++    when:
++    task.ext.when == null || task.ext.when
++
++    script:
++    def args   = task.ext.args ?: ''
++    def prefix = task.ext.prefix ?: "${meta.id}"
++
++    """
++    for table in ${tables}; do
++        name=\$(basename \$table .txt)
++        aceseq2vcf.py \\
++            --input  \$table \\
++            --output \${name}.vcf \\
++            --genome $chrlength \\
++            --sample $prefix \\
++            --fasta  $fasta \\
++            --fai    $fai \\
++            $args
++        bgzip -f \${name}.vcf
++        tabix -f -p vcf \${name}.vcf.gz
++    done
++
++    cat <<-END_VERSIONS > versions.yml
++    "${task.process}":
++        python: \$(python2.7 --version 2>&1 | sed 's/Python //g')
++        tabix: \$(echo \$(tabix -h 2>&1) | sed 's/^.*Version: //; s/ .*\$//')
++    END_VERSIONS
++    """
++
++}
+diff --git a/nextflow.config b/nextflow.config
+index e76bcd1..1882d49 100644
+--- a/nextflow.config
++++ b/nextflow.config
+@@ -23,6 +23,7 @@ params {
+     fake_control               = false
+     fake_control_prefix        = null
+     annotatePlotsWithGenes     = false
++    standard_vcf               = true
+ 
+     // Mpileup Options
+     mpileup_qual               = 0 
+diff --git a/nextflow_schema.json b/nextflow_schema.json
+index b1b58e1..cceba88 100644
+--- a/nextflow_schema.json
++++ b/nextflow_schema.json
+@@ -92,6 +92,13 @@
+           "default": false,
+           "fa_icon": "fas fa-post_processes",
+           "description": "Skip MultiQC"
++        },
++        "standard_vcf": {
++          "type": "boolean",
++          "default": true,
++          "fa_icon": "fas fa-post_processes",
++          "description": "Write the result tables (*_most_important_info*.txt) also as standard VCF 4.3 (*.vcf.gz with tabix index) to results/",
++          "help_text": "One VCF per purity/ploidy solution, one record per copy number segment: DEL/HomoDel as <DEL>, DUP/AMP as <DUP>, copy number neutral segments with ALT '.', LOH as INFO flag, the rounded total copy number in FORMAT/CN and every column of the table in INFO."
+         }
+       }
+     },
+diff --git a/subworkflows/local/purity_evaluation.nf b/subworkflows/local/purity_evaluation.nf
+index 3f164dc..e22ee39 100644
+--- a/subworkflows/local/purity_evaluation.nf
++++ b/subworkflows/local/purity_evaluation.nf
+@@ -66,6 +66,11 @@ workflow PURITY_EVALUATION {
+         chrlength
+     )
+     hrd_files = GENERATE_PLOTS.out.hrd_estimate_files
++
++    // final result tables, one per purity/ploidy solution
++    results   = GENERATE_PLOTS.out.hrd_estimate_files.map { meta, files ->
++        [ meta, [files].flatten().findAll { it.name.contains('_most_important_info') } ]
++    }
+     versions  = versions.mix(GENERATE_PLOTS.out.versions)
+ 
+     // Run getFinalPurityPloidy.py
+@@ -77,5 +82,6 @@ workflow PURITY_EVALUATION {
+     emit:
+     json_report
+     hrd_files
++    results     // channel: [val(meta), [*_most_important_info*.txt]]
+     versions
+ }
+diff --git a/tests/modules/local/aceseq_to_vcf.nf.test b/tests/modules/local/aceseq_to_vcf.nf.test
+new file mode 100644
+index 0000000..b03a211
+--- /dev/null
++++ b/tests/modules/local/aceseq_to_vcf.nf.test
+@@ -0,0 +1,86 @@
++nextflow_process {
++
++    name "ACESEQ_TO_VCF: ACEseq result table to standard VCF"
++    script "../../../modules/local/aceseq_to_vcf.nf"
++    process "ACESEQ_TO_VCF"
++    tag "aceseq2vcf"
++
++    // Table with bare chromosome names (1, X, Y, 22) as ACEseq writes them, reference with hg38 names
++    // (chr1, chrX, chrY, chr22); chr22 is in the FASTA but not in the sizes file.
++    test("result table -> VCF: one record per segment, CNA types, contigs, REF bases") {
++        when {
++            process {
++                """
++                def d = "${baseDir}/tests/testdata/aceseq2vcf"
++                input[0] = [ [id: 'test'], [ file("\${d}/test_most_important_info2.13_0.72.txt", checkIfExists: true) ] ]
++                input[1] = [ file("\${d}/genome.fa", checkIfExists: true), file("\${d}/genome.fa.fai", checkIfExists: true) ]
++                input[2] = file("\${d}/genome.sizes", checkIfExists: true)
++                """
++            }
++        }
++        then {
++            assert process.success
++            with(process.out.vcf.get(0)) {
++                assert get(0).id == 'test'
++                assert file(get(1)).name == 'test_most_important_info2.13_0.72.vcf.gz'
++                assert file(get(2)).name == 'test_most_important_info2.13_0.72.vcf.gz.tbi'
++
++                def lines   = path(get(1)).linesGzip
++                def header  = lines.findAll { it.startsWith('##') }
++                def records = lines.findAll { !it.startsWith('#') }.collect { it.split('\t') }
++
++                assert lines[0] == '##fileformat=VCFv4.3'
++                assert header.contains('##ACESEQ_tcc=0.72')
++                assert header.contains('##ACESEQ_ploidy=2.13')
++                assert header.contains('##ACESEQ_assumed_sex=male')
++                assert header.findAll { it.startsWith('##contig') } == [
++                    '##contig=<ID=chr1,length=700>', '##contig=<ID=chrX,length=300>',
++                    '##contig=<ID=chrY,length=200>', '##contig=<ID=chr22,length=100>' ]
++
++                // every input row is one record, sorted by contig order
++                assert records.size() == 11
++                assert records.collect { it[0] }.unique() == ['chr1', 'chrX', 'chrY', 'chr22']
++                // CHROM POS REF ALT FILTER GT:CN
++                assert records.collect { [it[0], it[1], it[3], it[4], it[6], it[9]] } == [
++                    ['chr1',  '1',   'G', '.',     'PASS',   '0/0:2'],   // TCNneutral
++                    ['chr1',  '101', 'C', '<DEL>', 'PASS',   '0/1:1'],   // DEL;LOH
++                    ['chr1',  '201', 'G', '<DUP>', 'PASS',   '0/1:4'],   // DUP
++                    ['chr1',  '301', 'A', '<DUP>', 'PASS',   '0/1:9'],   // DUP;AMP
++                    ['chr1',  '401', 'T', '<DEL>', 'PASS',   '1/1:0'],   // HomoDel
++                    ['chr1',  '451', 'A', '.',     'SUB',    './.:2'],   // no CNA.type, TCN 2.5
++                    ['chr1',  '501', 'A', '.',     'NOCALL', './.:.'],   // TCN NA
++                    ['chr1',  '601', 'T', '.',     'PASS',   '0/0:2'],   // TCNneutral;LOH
++                    ['chrX',  '1',   'C', '.',     'PASS',   '0/0:1'],
++                    ['chrY',  '1',   'A', '<DEL>', 'PASS',   '0/1:0'],
++                    ['chr22', '1',   'A', '.',     'PASS',   '0/0:2'] ]
++
++                def info = records[1][7].split(';')
++                assert info.take(4) == ['SVTYPE=DEL', 'SVLEN=-100', 'END=200', 'LOH']
++                assert info.contains('CNA.type=DEL%3BLOH')      // ';' percent-encoded
++                assert info.contains('ACESEQ_end=200')          // column 'end' renamed, END is reserved
++                assert records[7][7].split(';').contains('LOH')
++            }
++        }
++    }
++
++    test("two solutions -> two VCFs") {
++        when {
++            process {
++                """
++                def d = "${baseDir}/tests/testdata/aceseq2vcf"
++                def t = file("\${d}/test_most_important_info2.13_0.72.txt", checkIfExists: true)
++                def t2 = file("\${workDir}/test_most_important_info2.13_0.72.roundPloidy3.txt")
++                t2.text = t.text
++                input[0] = [ [id: 'test'], [ t, t2 ] ]
++                input[1] = [ file("\${d}/genome.fa", checkIfExists: true), file("\${d}/genome.fa.fai", checkIfExists: true) ]
++                input[2] = file("\${d}/genome.sizes", checkIfExists: true)
++                """
++            }
++        }
++        then {
++            assert process.success
++            assert process.out.vcf.get(0).get(1).collect { file(it).name }.sort() == [
++                'test_most_important_info2.13_0.72.roundPloidy3.vcf.gz', 'test_most_important_info2.13_0.72.vcf.gz' ]
++        }
++    }
++}
+diff --git a/tests/testdata/aceseq2vcf/genome.fa b/tests/testdata/aceseq2vcf/genome.fa
+new file mode 100644
+index 0000000..9dcf5c0
+--- /dev/null
++++ b/tests/testdata/aceseq2vcf/genome.fa
+@@ -0,0 +1,27 @@
++>chr1
++GCTAAAGACAATTACATAACATACACGTCAGCACGAAACTTGTTGGCCCAGTGTGAATCG
++CTTAAGGGTTAAGTAAGTGTGATGCATACGCCTTTACTTGCTGTGTCCACCCCATCGGAC
++TGGCATTTTTATTACACTCAGAAACAGAACTCGGGTAATTTTGACAGGTCACGCAGAGGC
++GCGCCCTCCTGAAGTGCGTGGACACTCGCTATGAATCTCTGATTTACCCACTCTGCCAAA
++CTCCAGCGCGGTCAGTTCCATCACCCTAAGTAACCGAATAATGCGTTCGCTCTATTGACT
++ACGACGCGCTCATTCCCTTGTCGGAGAGTTATGGAACAAGGACGCTGTCTGAGACTAGAA
++GACAGATAGTGCACACGACCGGCGTCGGAGAAACTCTATTTGCCGCCTGACAAGTCAATG
++CGATCCGTAGGGGCAGCGCAGTATGCCAAGACTATAGGCACTGTCGCATCACAAACGATT
++AACTGATAAATGAGCCCTTTATGACACGGGCATATGACTGGTTTACGATAGTATGTCCAA
++CGGCGAGCTTTACATTTGCTGTGAGAGGTACAGGGATTAGTGAGAAGCCGTGCGTATCAA
++TTCGTACCTTGGGGGTCGTTACCACTCTGTTCCCACGAGCGGCATTTCTGGATGGCCAGC
++TTTTGACATTTAATTTCACCCATAAACCAGCGTAAAGCTG
++>chrX
++CAAGTGGCTCCATGAACTTAGCTGCTAGTGTCAGACTCGCCTCGGATCCTTACTACACTA
++ACTTGAACGCCTAGTGGTCAAAGAGTACTGGTAATCGTCGGTATCTATATAAGCAGGGGA
++GGGGAAACATTTGTTCTCAGCCGGTGACTCCTAATGCTAAGACATTTCCCTTCAGGGGGG
++GCTCCCCCGCGATGCCATAAATCTGAGCAACCAGCTGAAGCAGGCACGACAGTGCGACAT
++TATATCACTGTGGTAGGTTAGCTTCATCTAATGTCCAACTAGCCGGCCAATTCGCATGAT
++>chrY
++ACCTCTCCATCTGACCCAAGATTGTGCTTGTTCAATTCTTCTTAACGTGATAACAGAATC
++AAACCTGCCAGGCGGTCGTCGCGGACCTCGGTCGAAGTAGTGGTGCGGATCCAGGGGAAC
++CGTTGACTCAAAAGGAGCTGCCGTCCACCTAACGTGAAGTTCCAAAATCCCAAACCTCTC
++GAGATATTTATCCAGCAAGG
++>chr22
++AGTGGCAACGCCCGCTGCTTTAATCGCTACCAAAACGCAAACAAAAGCATACCCAAAAGT
++ACACGGGTGAGGGAGGTGATATAGTACAGCTACGAAGTAT
+diff --git a/tests/testdata/aceseq2vcf/genome.fa.fai b/tests/testdata/aceseq2vcf/genome.fa.fai
+new file mode 100644
+index 0000000..1d60c4b
+--- /dev/null
++++ b/tests/testdata/aceseq2vcf/genome.fa.fai
+@@ -0,0 +1,4 @@
++chr1	700	6	60	61
++chrX	300	724	60	61
++chrY	200	1035	60	61
++chr22	100	1246	60	61
+diff --git a/tests/testdata/aceseq2vcf/genome.sizes b/tests/testdata/aceseq2vcf/genome.sizes
+new file mode 100644
+index 0000000..ed7cb83
+--- /dev/null
++++ b/tests/testdata/aceseq2vcf/genome.sizes
+@@ -0,0 +1,3 @@
++chr1	700
++chrX	300
++chrY	200
+diff --git a/tests/testdata/aceseq2vcf/test_most_important_info2.13_0.72.txt b/tests/testdata/aceseq2vcf/test_most_important_info2.13_0.72.txt
+new file mode 100644
+index 0000000..ec1af13
+--- /dev/null
++++ b/tests/testdata/aceseq2vcf/test_most_important_info2.13_0.72.txt
+@@ -0,0 +1,18 @@
++#tcc:0.72
++#ploidy:2.13
++#roundPloidy:2
++#fullPloidy:2
++#quality:0.91
++#assumed sex:male
++#chromosome	start	end	length	covRatio	TCN	SV.Type	c1Mean	c2Mean	dhEst	dhSNPs	genotype	CNA.type	NbrOfHetsSNPs	minStart	maxStart	minStop	maxStop
++1	1	100	100	1.02	2.01	NA	1.0	1.0	0.01	0.02	1:1	TCNneutral	120	NA	1	98	101
++1	101	200	100	0.55	1.05	DEL	0.02	1.03	0.95	0.97	1:0	DEL;LOH	85	99	102	198	203
++1	201	300	100	1.80	4.10	NA	1.98	2.12	0.03	0.05	2:2	DUP	90	199	203	299	301
++1	301	400	100	3.95	9.20	DUP	2.1	7.1	0.54	0.55	7:2	DUP;AMP	60	298	302	399	401
++1	401	450	50	0.03	0	NA	0	0	0	0	0:0	HomoDel	0	399	402	449	452
++1	451	500	50	1.21	2.50	NA	1.0	1.5	0.2	0.21	sub:1	NA	40	449	452	499	501
++1	501	600	100	NA	NA	NA	NA	NA	NA	NA	NA	NA	0	NA	NA	NA	NA
++1	601	700	100	1.00	1.98	NA	0.03	1.95	0.97	0.99	2:0	TCNneutral;LOH	70	599	602	NA	NA
++X	1	300	300	0.51	1.02	NA	NA	NA	NA	NA	1	TCNneutral	0	NA	NA	NA	NA
++Y	1	200	200	0.26	0.49	NA	NA	NA	NA	NA	0	DEL	0	NA	NA	NA	NA
++22	1	100	100	1.01	2.02	NA	1.0	1.0	0.0	0.01	1:1	TCNneutral	10	NA	NA	NA	NA
+diff --git a/workflows/aceseq.nf b/workflows/aceseq.nf
+index a4d6887..46dbef7 100644
+--- a/workflows/aceseq.nf
++++ b/workflows/aceseq.nf
+@@ -81,6 +81,7 @@ include { PHASING_Y                   } from '../subworkflows/local/phasing_y'
+ include { MULTIQC                     } from '../modules/nf-core/multiqc/main'
+ include { CUSTOM_DUMPSOFTWAREVERSIONS } from '../modules/nf-core/custom/dumpsoftwareversions/main'
+ include { GETCHROMSIZES               } from '../modules/local/getchromsizes.nf'
++include { ACESEQ_TO_VCF               } from '../modules/local/aceseq_to_vcf.nf'
+ include { PREPARE_BEAGLE_REF as PREPARE_BEAGLE_REF_1  } from '../modules/local/prepare_beagle_ref.nf'
+ include { PREPARE_BEAGLE_REF as PREPARE_BEAGLE_REF_2  } from '../modules/local/prepare_beagle_ref.nf'
+ 
+@@ -254,6 +255,18 @@ workflow ACESEQ {
+             centromers,
+             cytobands
+         )
++
++        if (params.standard_vcf){
++            //
++            // MODULE: ACESEQ_TO_VCF, the result tables as standard VCF 4.3
++            //
++            ACESEQ_TO_VCF(
++                PURITY_EVALUATION.out.results,
++                ref,
++                chrlength.collect()
++            )
++            ch_versions = ch_versions.mix(ACESEQ_TO_VCF.out.versions)
++        }
+     }
+     else{
+         println "Only quality check is performed since runQualityCheckOnly is set to ${params.runQualityCheckOnly}"
+-- 
+2.43.0
+
