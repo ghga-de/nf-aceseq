@@ -14,6 +14,7 @@ Initial release of nf-core/aceseq, created with the [nf-core](https://nf-co.re/)
 ### `Fixed`
 
 - Purity/ploidy plots (`*_tcn_distances_combined_star.png` etc.) are now published to `plots/`; `*_most_important_info*.txt` files moved to `results/` [#27](https://github.com/ghga-de/nf-aceseq/issues/27)
+- Segmentation: a last segment without data that starts after the chromosome length in `chrom_sizes` (ACGT-only lengths, shorter for chromosomes 13, 14, 15, 21, 22) no longer gets end < start, which made HRD estimation fail with `bedtools intersect` "Invalid record" (e.g. an SV breakpoint near the end of chr13); such segments are set to 1 bp with a warning [#41](https://github.com/ghga-de/nf-aceseq/issues/41)
 
 ### `Dependencies`
 
